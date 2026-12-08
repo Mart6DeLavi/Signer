@@ -1,0 +1,93 @@
+workflows:
+  track-sign:
+    name: TrackSign macOS
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      vars:
+        SCHEME: TrackSign
+        PROJECT: TrackSign.xcodeproj
+    triggering:
+      events:
+        - push
+        - tag
+      branch_patterns:
+        - pattern: master
+          include: true
+          source: true
+      tag_patterns:
+        - pattern: "v*"
+          include: true
+    cache:
+      cache_paths:
+        - ~/Library/Caches/org.swift.swiftpm
+        - ~/Library/Developer/Xcode/DerivedData
+    scripts:
+      - name: Show Xcode version
+        script: xcodebuild -version
+      - name: Resolve packages
+        script: xcodebuild -resolvePackageDependencies -project "$PROJECT" -scheme "$SCHEME"
+      - name: Run tests
+        script: |
+          set -e
+          xcodebuild test \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination "platform=macOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+      - name: Build universal Release app
+        script: |
+          set -e
+          xcodebuild build \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination "generic/platform=macOS" \
+            -derivedDataPath build \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+      - name: Verify universal binaries
+        script: |
+          set -e
+          APP="build/Build/Products/Release/TrackSign.app"
+          test -d "$APP"
+          lipo -info "$APP/Contents/MacOS/TrackSign"
+          lipo -info "$APP/Contents/MacOS/TrackSign" | grep -q "arm64"
+          lipo -info "$APP/Contents/MacOS/TrackSign" | grep -q "x86_64"
+      - name: Package app
+        script: |
+          set -e
+          APP="build/Build/Products/Release/TrackSign.app"
+          test -d "$APP"
+          ditto -c -k --keepParent "$APP" TrackSign-macOS.zip
+          shasum -a 256 TrackSign-macOS.zip > TrackSign-macOS.zip.sha256
+          ls -lh TrackSign-macOS.zip
+          cat TrackSign-macOS.zip.sha256
+      - name: Publish GitHub release (tag builds only)
+        script: |
+          set -e
+          if [ -z "$CM_TAG" ]; then
+            echo "Not a tag build; skipping GitHub release."
+            exit 0
+          fi
+          if [ -z "$GITHUB_TOKEN" ]; then
+            echo "GITHUB_TOKEN is not configured; skipping GitHub release."
+            exit 0
+          fi
+          if ! command -v gh >/dev/null 2>&1; then
+            brew install gh
+          fi
+          gh release create "$CM_TAG" \
+            TrackSign-macOS.zip \
+            TrackSign-macOS.zip.sha256 \
+            --title "TrackSign $CM_TAG" \
+            --notes "Unsigned macOS build of TrackSign. macOS Gatekeeper will warn on first launch; see the README for the manual open steps."
+    artifacts:
+      - TrackSign-macOS.zip
+      - TrackSign-macOS.zip.sha256
